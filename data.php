@@ -1,231 +1,301 @@
 <?php
+// data.php
 session_start();
+require_once 'includes/config.php'; 
+
+// Proteksi Akses
 if (!isset($_SESSION['loggedin']) || $_SESSION['loggedin'] !== true) {
-    header("Location: login.php");
+    header("Location: index.php");
     exit;
 }
-
 $username = isset($_SESSION['username']) ? strtoupper($_SESSION['username']) : 'ADMINISTRATOR';
+$role = isset($_SESSION['role']) ? $_SESSION['role'] : 'analis';
 
-// 1. Panggil koneksi database dan fungsi AHP
-require_once 'includes/config.php';
-require_once 'includes/hitung_ahp.php';
-
-// 2. Proses Insert Data Baru jika form dikirim (POST)
-if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['hitung_ahp'])) {
-    $lokasi = trim($_POST['lokasi']);
-    $patahan = floatval($_POST['patahan']);
-    $pemukiman = floatval($_POST['pemukiman']);
-    $sumber_air = floatval($_POST['sumber_air']);
-    $lahan = floatval($_POST['lahan']);
-
-    if (!empty($lokasi)) {
-        $stmt = $pdo->prepare("INSERT INTO data_lokasi (lokasi, patahan, pemukiman, sumber_air, lahan) VALUES (?, ?, ?, ?, ?)");
-        $stmt->execute([$lokasi, $patahan, $pemukiman, $sumber_air, $lahan]);
-        
-        // Refresh halaman agar form bersih dan data ter-update
-        header("Location: data.php");
-        exit;
-    }
+// Tangkap pesan notifikasi dari file actions/crud_data.php jika ada
+$alertMsg = '';
+if (isset($_SESSION['alert_msg'])) {
+    $alertMsg = $_SESSION['alert_msg'];
+    unset($_SESSION['alert_msg']); // Hapus notifikasi setelah ditampilkan agar tidak menetap
 }
 
-// 3. Proses Hapus Data (GET)
-if (isset($_GET['hapus'])) {
-    $id_hapus = intval($_GET['hapus']);
-    $stmt = $pdo->prepare("DELETE FROM data_lokasi WHERE id = ?");
-    $stmt->execute([$id_hapus]);
-    header("Location: data.php");
-    exit;
+// Logika Pencarian Data (Search & Read)
+$searchTerm = '';
+if (isset($_GET['search']) && !empty(trim($_GET['search']))) {
+    $searchTerm = trim($_GET['search']);
+    $stmt = $pdo->prepare("SELECT * FROM alternatif_lokasi WHERE nama_lokasi LIKE ? OR status_lahan_teks LIKE ? ORDER BY id DESC");
+    $stmt->execute(["%$searchTerm%", "%$searchTerm%"]);
+} else {
+    $stmt = $pdo->query("SELECT * FROM alternatif_lokasi ORDER BY id DESC");
 }
-
-// 4. Ambil seluruh data dari Database
-$stmt = $pdo->query("SELECT * FROM data_lokasi");
-$data_mentah = $stmt->fetchAll();
-
-// 5. Eksekusi Kalkulasi AHP!
-$data_hasil = hitungSkorAHP($data_mentah);
-
+$alternatif_list = $stmt->fetchAll();
 ?>
 <!DOCTYPE html>
 <html lang="id">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dashboard Administrator - AHP System</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: Arial, sans-serif; background-color: #2c3e50; color: white; }
-        .container { display: flex; min-height: 100vh; }
-        .sidebar { width: 200px; background-color: #34495e; padding: 20px; }
-        .admin-profile { text-align: center; margin-bottom: 30px; }
-        .admin-avatar { width: 60px; height: 60px; background-color: #27ae60; border-radius: 50%; margin: 0 auto 10px; display: flex; align-items: center; justify-content: center; font-size: 24px; }
-        .admin-title { font-size: 12px; font-weight: bold; letter-spacing: 1px; word-wrap: break-word; }
-        .nav-menu { list-style: none; }
-        .nav-item { margin-bottom: 15px; }
-        .nav-link { display: flex; align-items: center; padding: 10px; color: #bdc3c7; text-decoration: none; border-radius: 5px; transition: background-color 0.3s; }
-        .nav-link:hover, .nav-link.active { background-color: #2c3e50; color: white; }
-        .nav-icon { margin-right: 10px; font-size: 16px; }
-        .main-content { flex: 1; padding: 0; }
-        .input-section { background-color: #ecf0f1; color: #2c3e50; padding: 30px 40px; }
-        .section-title { font-size: 32px; font-weight: bold; margin-bottom: 30px; color: #2c3e50; }
-        .method-info { background-color: #234861; color: white; padding: 15px; border-radius: 8px; margin-bottom: 25px; text-align: center; }
-        .form-group { margin-bottom: 20px; }
-        .form-label { display: block; margin-bottom: 8px; font-weight: 500; font-size: 16px; }
-        .form-input { width: 100%; padding: 12px 15px; border: 2px solid #bdc3c7; border-radius: 5px; font-size: 14px; background-color: white; }
-        .input-container { position: relative; }
-        .input-suffix { position: absolute; right: 15px; top: 50%; transform: translateY(-50%); color: #7f8c8d; }
-        .calculate-btn { background-color: #34495e; color: white; padding: 15px 30px; border: none; border-radius: 5px; font-weight: bold; cursor: pointer; float: right; margin-top: 20px; display: flex; align-items: center; gap: 10px; transition: background-color 0.3s;}
-        .calculate-btn:hover { background-color: #2c3e50; }
-        .normalization-section { background-color: #34495e; padding: 40px; color: white; }
-        .ahp-matrix-section { background-color: #2c3e50; padding: 20px; margin-bottom: 30px; border-radius: 8px; }
-        .ahp-matrix { width: 100%; border-collapse: collapse; margin-bottom: 15px; }
-        .ahp-matrix th, .ahp-matrix td { border: 1px solid #4a5f7a; padding: 8px; text-align: center; font-size: 12px; }
-        .ahp-matrix th { background-color: #34495e; font-weight: bold; }
-        .weight-display { display: flex; justify-content: space-around; margin-top: 15px; }
-        .weight-item { text-align: center; padding: 10px; background-color: #34495e; border-radius: 5px; }
-        .cr-info { margin-top: 10px; padding: 8px; background-color: #34495e; border-radius: 5px; text-align: center; font-size: 12px; }
-        .cr-good { color: #27ae60; }
-        .norm-table { width: 100%; border-collapse: collapse; background-color: #2c3e50; border-radius: 8px; overflow: hidden;}
-        .norm-table th, .norm-table td { padding: 15px 8px; text-align: center; border: 1px solid #4a5f7a; font-size: 13px;}
-        .norm-table th { background-color: #34495e; font-weight: bold; }
-        .action-buttons { text-align: center; margin-top: 30px; }
-        .check-result-btn { background-color: #27ae60; color: white; padding: 15px 30px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; display: inline-flex; align-items: center; gap: 10px; text-decoration: none; }
-        .delete-btn { background-color: #e74c3c; color: white; padding: 6px 12px; border: none; border-radius: 5px; font-size: 12px; cursor: pointer; text-decoration: none; display: inline-block;}
-        .delete-btn:hover { background-color: #c0392b; }
-        .rank-gold { color: #f1c40f; font-weight: bold; }
-        .rank-silver { color: #95a5a6; font-weight: bold; }
-        .rank-bronze { color: #d35400; font-weight: bold; }
-    </style>
+    <title>Kelola Data Geospasial | SPK Geotermal</title>
+    <link rel="icon" type="image/png" href="assets/gambar/favicon.png?v=<?php echo time(); ?>">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css">
+    
+    <script>if (localStorage.getItem('spk_theme') === 'light') { document.documentElement.setAttribute('data-theme', 'light'); }</script>
+
+    <link rel="stylesheet" href="assets/css/data.css?v=<?php echo time(); ?>">
 </head>
 <body>
-    <div class="container">
-        <div class="sidebar">
-            <div class="admin-profile">
-                <div class="admin-avatar">👤</div>
-                <div class="admin-title"><?php echo htmlspecialchars($username); ?></div>
-            </div>
-            <nav>
-                <ul class="nav-menu">
-                    <li class="nav-item"><a href="index.php" class="nav-link"><span class="nav-icon">🏠</span><span>HOME</span></a></li>
-                    <li class="nav-item"><a href="data.php" class="nav-link active"><span class="nav-icon">💾</span><span>INPUT DATA</span></a></li>
-                    <li class="nav-item"><a href="hasil.php" class="nav-link"><span class="nav-icon">📊</span><span>HASIL</span></a></li>
-                    <li class="nav-item"><a href="logout.php" class="nav-link"><span class="nav-icon">🚪</span><span>LOG OUT</span></a></li>
-                </ul>
-            </nav>
-        </div>
-        
-        <div class="main-content">
-            <div class="input-section">
-                <h1 class="section-title">INPUT DATA - SISTEM AHP</h1>
-                <div class="method-info">
-                    <h3>🔬 METODE AHP (Analytical Hierarchy Process)</h3>
-                </div>
 
-                <form method="POST" action="data.php">
-                    <div class="form-group">
-                        <label class="form-label">Lokasi Alternatif</label>
-                        <input type="text" class="form-input" name="lokasi" placeholder="Masukkan nama lokasi alternatif" required>
+<div class="container-fluid p-0">
+    <div class="row g-0">
+        <div class="col-md-2 sidebar p-4">
+            <div class="mb-5 mt-2 text-center">
+                <div class="avatar-container mb-3 mx-auto">
+                    <div class="admin-icon">
+                        <i class="bi bi-person-fill"></i>
                     </div>
-                    <div class="form-group">
-                        <label class="form-label">Radius ke Patahan Aktif</label>
-                        <div class="input-container">
-                            <input type="number" class="form-input" name="patahan" min="0" step="0.1" required>
-                            <span class="input-suffix">km</span>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Radius ke Pemukiman</label>
-                        <div class="input-container">
-                            <input type="number" class="form-input" name="pemukiman" min="0" step="0.1" required>
-                            <span class="input-suffix">km</span>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Radius ke Sumber Air</label>
-                        <div class="input-container">
-                            <input type="number" class="form-input" name="sumber_air" min="0" step="0.1" required>
-                            <span class="input-suffix">km</span>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Radius ke Lahan Agraria</label>
-                        <div class="input-container">
-                            <input type="number" class="form-input" name="lahan" min="0" step="0.1" required>
-                            <span class="input-suffix">km</span>
-                        </div>
-                    </div>
-                    
-                    <button type="submit" name="hitung_ahp" class="calculate-btn">
-                        <span>🧮</span> SIMPAN & HITUNG AHP
-                    </button>
-                    <div style="clear: both;"></div>
-                </form>
+                    <div class="led-status" title="Sistem Online"></div>
+                </div>
+                
+                <h6 class="fw-bold mb-1 text-uppercase" style="font-size: 0.85rem; color: var(--gov-text);"><?= htmlspecialchars($username); ?></h6>
+                <div style="font-size: 0.65rem; color: var(--gov-muted); letter-spacing: 0.5px; text-transform: uppercase;">
+                    Role: <?= htmlspecialchars($role); ?>
+                </div>
             </div>
             
-            <div class="normalization-section">
-                <div class="ahp-matrix-section">
-                    <h3 class="ahp-title">📊 MATRIKS PERBANDINGAN AHP</h3>
-                    <table class="ahp-matrix">
-                        <thead><tr><th>Kriteria</th><th>Patahan</th><th>Pemukiman</th><th>Sumber Air</th><th>Lahan</th></tr></thead>
-                        <tbody>
-                            <tr><td><strong>Patahan Aktif</strong></td><td>1</td><td>1/3</td><td>1/5</td><td>3</td></tr>
-                            <tr><td><strong>Pemukiman</strong></td><td>3</td><td>1</td><td>2</td><td>4</td></tr>
-                            <tr><td><strong>Sumber Air</strong></td><td>5</td><td>1/2</td><td>1</td><td>7</td></tr>
-                            <tr><td><strong>Lahan Agraria</strong></td><td>1/3</td><td>1/4</td><td>1/7</td><td>1</td></tr>
-                        </tbody>
-                    </table>
-                    <div class="weight-display">
-                        <div class="weight-item"><div class="label">Patahan Aktif</div><div class="value">18.5%</div></div>
-                        <div class="weight-item"><div class="label">Pemukiman</div><div class="value">41.2%</div></div>
-                        <div class="weight-item"><div class="label">Sumber Air</div><div class="value">26.8%</div></div>
-                        <div class="weight-item"><div class="label">Lahan Agraria</div><div class="value">13.5%</div></div>
-                    </div>
-                    <div class="cr-info"><span class="cr-good">✅ Consistency Ratio: 0.08 (Acceptable - CR < 0.10)</span></div>
-                </div>
+            <nav class="nav flex-column text-start flex-grow-1">
+                <p class="text-uppercase fw-semibold mb-3 px-3" style="font-size: 0.65rem; color: var(--gov-muted); letter-spacing: 1px;">Navigasi Utama</p>
+                <a class="nav-link px-3 py-2" href="index.php"><i class="bi bi-house me-2 opacity-75"></i>Beranda Publik</a>
+                <a class="nav-link px-3 py-2" href="dashboard.php"><i class="bi bi-grid-1x2 me-2 opacity-75"></i>Panel Eksekutif</a>
+                <a class="nav-link active px-3 py-2" href="data.php"><i class="bi bi-map me-2 opacity-75"></i>Repositori Lahan</a>
+                <a class="nav-link px-3 py-2" href="riwayat.php"><i class="bi bi-journal-text me-2 opacity-75"></i>Arsip Skenario</a>
+                <?php if($role !== 'analis'): ?>
+                <a class="nav-link px-3 py-2" href="audit.php"><i class="bi bi-shield-check me-2 opacity-75"></i>Log Keamanan</a>
+                <?php endif; ?>
+            </nav>
+            <div class="mt-auto text-center">
+                <a class="text-danger text-decoration-none logout-link" style="font-size: 0.85rem; font-weight: 600;" href="logout.php">
+                    <i class="bi bi-box-arrow-left" style="font-size: 1.1rem;"></i> Keluar Sesi
+                </a>
+            </div>
+        </div>
 
-                <h2 class="norm-title">HASIL ANALISIS AHP</h2>
-                <table class="norm-table">
-                    <thead>
-                        <tr><th>Lokasi</th><th>Patahan</th><th>Pemukiman</th><th>S.Air</th><th>Lahan</th><th>Norm Patahan</th><th>Norm Pemukiman</th><th>Norm S.Air</th><th>Norm Lahan</th><th>Skor AHP</th><th>Ranking</th><th>Aksi</th></tr>
-                    </thead>
-                    <tbody>
-                        <?php if (empty($data_hasil)): ?>
-                            <tr><td colspan="12" style="color:#7f8c8d; font-style:italic;">Belum ada data di Database. Silakan input data.</td></tr>
-                        <?php else: ?>
-                            <?php foreach ($data_hasil as $index => $row): 
-                                $ranking = $index + 1;
-                                $rankClass = ''; $rankIcon = '';
-                                if ($ranking === 1) { $rankClass = 'rank-gold'; $rankIcon = '🥇'; }
-                                elseif ($ranking === 2) { $rankClass = 'rank-silver'; $rankIcon = '🥈'; }
-                                elseif ($ranking === 3) { $rankClass = 'rank-bronze'; $rankIcon = '🥉'; }
-                            ?>
-                            <tr>
-                                <td><strong><?= htmlspecialchars($row['lokasi']) ?></strong></td>
-                                <td><?= $row['patahan'] ?></td>
-                                <td><?= $row['pemukiman'] ?></td>
-                                <td><?= $row['sumber_air'] ?></td>
-                                <td><?= $row['lahan'] ?></td>
-                                <td><?= $row['norm_patahan'] ?></td>
-                                <td><?= $row['norm_pemukiman'] ?></td>
-                                <td><?= $row['norm_sumber_air'] ?></td>
-                                <td><?= $row['norm_lahan'] ?></td>
-                                <td><strong><?= $row['skor_akhir'] ?></strong></td>
-                                <td class="<?= $rankClass ?>"><?= $rankIcon ?> #<?= $ranking ?></td>
-                                <td>
-                                    <a href="data.php?hapus=<?= $row['id'] ?>" class="delete-btn" onclick="return confirm('Apakah Anda yakin ingin menghapus data ini?')">🗑️ Hapus</a>
-                                </td>
-                            </tr>
-                            <?php endforeach; ?>
+        <div class="col-md-10 p-4 p-md-5 position-relative">
+            
+            <button id="themeToggleBtn" class="floating-theme-btn" title="Ganti Tema Mode"><i class="bi bi-sun" id="themeIcon"></i></button>
+
+            <div class="d-flex flex-wrap justify-content-between align-items-end mb-4 pb-3 border-bottom" style="border-color: var(--gov-border) !important; gap: 15px;">
+                <div>
+                    <h3 class="page-header-title mb-1" style="font-size: 1.5rem; color: var(--gov-text);">Repositori Geospasial</h3>
+                    <p class="mb-0 page-header-subtitle" style="font-size: 0.9rem; color: var(--gov-muted);">Pangkalan data kandidat prospek panas bumi Nusa Tenggara Timur.</p>
+                </div>
+                
+                <div class="d-flex align-items-center gap-2">
+                    <form action="" method="GET" class="search-container m-0">
+                        <i class="bi bi-search search-icon"></i>
+                        <input type="text" name="search" class="form-control form-control-dark w-100" placeholder="Cari Nomenklatur..." value="<?= htmlspecialchars($searchTerm) ?>" style="padding-left: 36px; padding-right: 36px;">
+                        <?php if($searchTerm): ?>
+                            <a href="data.php" class="search-clear" title="Hapus Pencarian"><i class="bi bi-x"></i></a>
                         <?php endif; ?>
-                    </tbody>
-                </table>
-                <div class="action-buttons">
-                    <a href="hasil.php" class="check-result-btn">
-                        <span>📊</span> ANALISIS HASIL AHP
-                    </a>
+                    </form>
+
+                    <?php if($role !== 'eksekutif'): ?>
+                        <button class="btn btn-gov-primary header-btn" data-bs-toggle="modal" data-bs-target="#addDataModal">
+                            <i class="bi bi-plus-lg me-1"></i> Tambah Entitas
+                        </button>
+                    <?php endif; ?>
+                </div>
+            </div>
+
+            <?= $alertMsg ?>
+
+            <?php if($searchTerm): ?>
+                <div class="mb-3 d-flex align-items-center" style="font-size: 0.85rem; color: var(--gov-text);">
+                    <span class="me-2">Menampilkan hasil pencarian untuk: <strong style="color: var(--gov-brand);">"<?= htmlspecialchars($searchTerm) ?>"</strong></span>
+                    <a href="data.php" class="text-decoration-none" style="color: var(--gov-muted);"><small>(Reset Filter)</small></a>
+                </div>
+            <?php endif; ?>
+
+            <div class="card solid-card">
+                <div class="card-body p-0">
+                    <div class="table-responsive">
+                        <table class="table table-dark-custom align-middle">
+                            <thead>
+                                <tr>
+                                    <th width="5%" class="text-center"># ID</th>
+                                    <th>NOMENKLATUR LOKASI</th>
+                                    <th>STATUS TATA RUANG</th>
+                                    <th class="text-center">POTENSI (MWE)</th>
+                                    <th class="text-center">SUHU PERM. (°C)</th>
+                                    <th class="text-center">SUHU RES. (°C)</th>
+                                    <th class="text-center">LUAS (KM²)</th>
+                                    <?php if($role !== 'eksekutif'): ?><th class="text-center" width="8%">AKSI</th><?php endif; ?>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php if(empty($alternatif_list)): ?>
+                                    <tr><td colspan="8" class="text-center py-5" style="color: var(--gov-muted);">Tidak ada data yang ditemukan.</td></tr>
+                                <?php else: ?>
+                                    <?php foreach($alternatif_list as $alt): ?>
+                                    <tr>
+                                        <td class="text-center" style="color: var(--gov-muted); font-size: 0.8rem;"><?= $alt['id'] ?></td>
+                                        <td>
+                                            <div class="fw-semibold" style="color: var(--gov-text); font-size: 0.95rem;"><?= htmlspecialchars($alt['nama_lokasi']) ?></div>
+                                            
+                                            <div style="font-size: 0.75rem; color: var(--gov-muted); margin-top: 4px; display: flex; gap: 10px; align-items: center;">
+                                                <?php if($alt['latitude'] && $alt['longitude']): ?>
+                                                    <span>Lat: <?= $alt['latitude'] ?>, Lng: <?= $alt['longitude'] ?></span>
+                                                <?php endif; ?>
+                                                
+                                                <?php if(!empty($alt['geojson_data'])): ?>
+                                                    <?php if($alt['latitude'] && $alt['longitude']): ?> <span style="opacity: 0.5;">|</span> <?php endif; ?>
+                                                    <span style="color: var(--gov-brand); font-weight: 500;">Area Terdelineasi</span>
+                                                <?php endif; ?>
+                                            </div>
+                                        </td>
+                                        <td>
+                                            <?php 
+                                                $dotColor = 'var(--gov-muted)'; 
+                                                $statusTextRaw = strtolower($alt['status_lahan_teks']);
+                                                if (strpos($statusTextRaw, 'cagar alam') !== false) {
+                                                    $dotColor = 'var(--gov-status-veto)'; 
+                                                } elseif (strpos($statusTextRaw, 'taman wisata') !== false || strpos($statusTextRaw, 'hutan lindung') !== false) {
+                                                    $dotColor = 'var(--gov-status-warning)'; 
+                                                } elseif (strpos($statusTextRaw, 'apl') !== false) {
+                                                    $dotColor = 'var(--gov-status-safe)'; 
+                                                }
+                                            ?>
+                                            <div class="d-flex align-items-center gap-2">
+                                                <div style="width: 8px; height: 8px; border-radius: 50%; background-color: <?php echo $dotColor; ?>;"></div>
+                                                <span style="font-size: 0.8rem; color: var(--gov-text); font-weight: 500;"><?= htmlspecialchars($alt['status_lahan_teks']) ?></span>
+                                            </div>
+                                        </td>
+                                        <td class="text-center" style="color: var(--gov-text); font-weight: 500;"><?= $alt['c1'] ?></td>
+                                        <td class="text-center" style="color: var(--gov-text); font-weight: 500;"><?= $alt['c2'] ?></td>
+                                        <td class="text-center" style="color: var(--gov-text); font-weight: 500;"><?= $alt['c3'] ?></td>
+                                        <td class="text-center" style="color: var(--gov-text); font-weight: 500;"><?= $alt['c4'] ?></td>
+                                        
+                                        <?php if($role !== 'eksekutif'): ?>
+                                        <td class="text-center">
+                                            <a href="javascript:void(0);" class="text-danger d-inline-block" style="font-size: 1.15rem; transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);" title="Hapus Entitas" onclick="confirmDelete(<?= $alt['id'] ?>, '<?= addslashes(htmlspecialchars($alt['nama_lokasi'])) ?>')" onmouseover="this.style.transform='scale(1.2)'" onmouseout="this.style.transform='scale(1)'">
+                                                <i class="bi bi-trash3"></i>
+                                            </a>
+                                        </td>
+                                        <?php endif; ?>
+                                    </tr>
+                                    <?php endforeach; ?>
+                                <?php endif; ?>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </div>
         </div>
     </div>
+</div>
+
+<div class="modal fade" id="addDataModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <div class="modal-content smooth-modal border-0">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold text-uppercase" style="color: var(--gov-text); font-size: 1rem; letter-spacing: 0.5px;">
+                    Registrasi Prospek Baru
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" style="filter: var(--close-filter); font-size: 0.8rem;"></button>
+            </div>
+            
+            <form action="actions/crud_data.php" method="POST">
+                
+                <div class="modal-body p-4 p-md-5">
+                    <div class="row g-4">
+                        <div class="col-md-6">
+                            <label class="form-label">Nomenklatur Lokasi</label>
+                            <input type="text" name="nama_lokasi" class="form-control form-control-dark" required placeholder="Cth: Wae Pesi">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label">Klasifikasi Tata Ruang (KLHK)</label>
+                            <select name="status_lahan" class="form-control form-control-dark" required>
+                                <option value="">Pilih Status Hukum</option>
+                                <option value="Area Penggunaan Lain (APL)">Area Penggunaan Lain (APL)</option>
+                                <option value="Taman Wisata Alam (TWA)">Taman Wisata Alam (TWA)</option>
+                                <option value="Hutan Lindung (HL)">Hutan Lindung (HL)</option>
+                                <option value="Kawasan Cagar Alam (Veto)">Kawasan Cagar Alam (Veto Mutlak)</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label">Potensi (MWe)</label>
+                            <input type="number" step="0.01" name="c1" class="form-control form-control-dark" required placeholder="0">
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label">Suhu Perm. (°C)</label>
+                            <input type="number" step="0.01" name="c2" class="form-control form-control-dark" required placeholder="0">
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label">Suhu Res. (°C)</label>
+                            <input type="number" step="0.01" name="c3" class="form-control form-control-dark" required placeholder="0">
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label">Luas Area (km²)</label>
+                            <input type="number" step="0.01" name="c4" class="form-control form-control-dark" required placeholder="0">
+                        </div>
+                        
+                        <div class="col-md-12 border-top pt-4 mt-2" style="border-color: var(--gov-border) !important;">
+                            <label class="form-label mb-3" style="color: var(--gov-text);">Data Geospasial Lanjutan</label>
+                            <div class="row g-3">
+                                <div class="col-md-6">
+                                    <label class="form-label" style="font-size: 0.65rem;">Latitude (Titik Pusat)</label>
+                                    <input type="number" step="any" name="latitude" class="form-control form-control-dark" placeholder="-8.5000">
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label" style="font-size: 0.65rem;">Longitude (Titik Pusat)</label>
+                                    <input type="number" step="any" name="longitude" class="form-control form-control-dark" placeholder="120.4500">
+                                </div>
+                                <div class="col-12 mt-3">
+                                    <label class="form-label" style="font-size: 0.65rem;">Data Poligon (Format GeoJSON Raw)</label>
+                                    <textarea name="geojson_data" class="form-control form-control-dark font-monospace" rows="4" placeholder='{"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [...]}}' style="font-size: 12px;"></textarea>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer justify-content-between">
+                    <button type="button" class="btn text-secondary fw-medium" style="font-size: 0.85rem;" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" name="tambah_data" class="btn btn-gov-primary">
+                        Simpan Data
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="deleteConfirmModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+    <div class="modal-dialog modal-dialog-centered" style="max-width: 380px;">
+        <div class="modal-content smooth-modal border-0">
+            <div class="modal-body p-4 p-md-5 text-center">
+                <h5 class="fw-bold mb-3" style="color: var(--gov-text); font-size: 1.1rem;">Hapus Data?</h5>
+                <p class="mb-4" style="font-size: 0.9rem; color: var(--gov-muted); line-height: 1.5;">Anda yakin ingin menghapus permanen data <strong id="deleteLocationName" style="color: var(--gov-text);">Nama Lokasi</strong>?</p>
+                
+                <div class="d-flex justify-content-center gap-3">
+                    <button type="button" class="btn btn-sm btn-outline-secondary fw-medium px-3" data-bs-dismiss="modal" style="font-size: 0.8rem;">Batal</button>
+                    <a href="#" id="btnConfirmDelete" class="btn btn-sm text-white px-3" style="font-size: 0.8rem; font-weight: 500; background-color: #dc2626; border-radius: var(--radius-compact); padding: 8px 20px;">Hapus Permanen</a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
+<script src="assets/js/data.js?v=<?php echo time(); ?>"></script>
+<script>
+    function confirmDelete(id, namaLokasi) {
+        document.getElementById('deleteLocationName').innerText = namaLokasi;
+        // Mengubah arah URL eksekusi ke file backend yang baru
+        document.getElementById('btnConfirmDelete').href = 'actions/crud_data.php?delete=' + id;
+        var deleteModal = new bootstrap.Modal(document.getElementById('deleteConfirmModal'));
+        deleteModal.show();
+    }
+</script>
+
 </body>
 </html>
